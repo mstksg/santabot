@@ -86,7 +86,7 @@ in  { types
             merge
               { Some =
                   λ(d : Natural) →
-                    if    lessThanEqual d minDays
+                    if    lessThanEqual minDays d
                     then  merge
                             { Some =
                                 λ(p : Natural) →
@@ -101,7 +101,7 @@ in  { types
       , pow2Secs =
           λ(minSecs : Natural) →
           λ(n : Natural) →
-            if    lessThanEqual n minSecs
+            if    lessThanEqual minSecs n
             then  merge
                     { Some =
                         λ(p : Natural) →
