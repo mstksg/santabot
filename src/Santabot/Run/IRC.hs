@@ -28,7 +28,8 @@ import qualified Data.ByteString as BS
 import Data.Conduit hiding (connect)
 import qualified Data.Conduit.Combinators as C
 import Data.Conduit.TQueue
-import Data.List (mapAccumL)
+import Data.List (mapAccumL, unfoldr)
+import Data.Maybe (fromMaybe)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as T
 import Network.SimpleIRC as IRC
@@ -149,8 +150,9 @@ launchIRC lineLimit serv channels nick pwd useSasl tick bot = do
 -- | Need this until https://github.com/dom96/SimpleIRC/pull/29 is merged
 respRaw :: Resp -> BS.ByteString
 respRaw response =
-  let (prefix, suffix) = responseFrame response
-   in prefix <> T.encodeUtf8 (rBody response) <> suffix
+  prefix <> T.encodeUtf8 (rBody response) <> suffix
+  where
+    (prefix, suffix) = responseFrame response
 
 -- | IRC lines are limited to 512 bytes, including CRLF.
 maxIrcLineBytes :: Int
@@ -160,7 +162,8 @@ respChunks :: Int -> Resp -> [BS.ByteString]
 respChunks lineLimit response
   | budget < 4 = []
   | otherwise = do
-      line <- filter (not . T.null) (T.split (\c -> c == '\r' || c == '\n') (rBody response))
+      line <- T.split (\c -> c == '\r' || c == '\n') (rBody response)
+      guard $ not (T.null line)
       body <- splitBody budget (T.encodeUtf8 line)
       pure (prefix <> body <> suffix)
   where
@@ -176,15 +179,14 @@ responseFrame R{..} = case rType of
     target = T.encodeUtf8 (T.pack rRoom) <> " :"
 
 splitBody :: Int -> BS.ByteString -> [BS.ByteString]
-splitBody budget body
-  | BS.length body <= budget = [body]
-  | otherwise = chunk : splitBody budget rest
+splitBody budget = unfoldr step
   where
-    (chunk, rest) = BS.splitAt boundary body
-    limit = utf8Boundary budget
-    utf8Boundary n
-      | BS.index body n .&. 0xc0 == 0x80 = utf8Boundary (n - 1)
-      | otherwise = n
-    boundary = case BS.elemIndexEnd 32 (BS.take limit body) of
-      Just space | space > 0 -> space + 1
-      _ -> limit
+    step body
+      | BS.null body = Nothing
+      | BS.length body <= budget = Just (body, BS.empty)
+      | otherwise = Just (BS.splitAt boundary body)
+      where
+        limit = fromMaybe budget $ BS.findIndexEnd (\byte -> byte .&. 0xc0 /= 0x80) (BS.take (budget + 1) body)
+        boundary = case BS.elemIndexEnd 32 (BS.take limit body) of
+          Just space | space > 0 -> space + 1
+          _ -> limit
