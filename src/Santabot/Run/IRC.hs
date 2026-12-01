@@ -1,13 +1,14 @@
 {-# LANGUAGE BlockArguments #-}
 {-# LANGUAGE NumericUnderscores #-}
 {-# LANGUAGE OverloadedStrings #-}
-{-# LANGUAGE QuasiQuotes #-}
 {-# LANGUAGE RecordWildCards #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 
 module Santabot.Run.IRC (
   launchIRC,
+  maxIrcLineBytes,
   respRaw,
+  respChunks,
   splitAll,
   splitUntil,
 ) where
@@ -22,6 +23,7 @@ import Control.Monad
 import Control.Monad.Trans.Class
 import Control.Monad.Trans.Maybe
 import Data.Bifunctor
+import Data.Bits ((.&.))
 import qualified Data.ByteString as BS
 import Data.Conduit hiding (connect)
 import qualified Data.Conduit.Combinators as C
@@ -29,7 +31,6 @@ import Data.Conduit.TQueue
 import Data.List (mapAccumL)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as T
-import qualified Language.Haskell.Printf as P
 import Network.SimpleIRC as IRC
 import Network.SimpleIRC.Sasl as IRC
 import Santabot.Bot
@@ -99,6 +100,8 @@ splitUntil f i =
 
 -- | Begin the IRC process with stdout logging.
 launchIRC ::
+  -- | maximum outgoing line size in bytes, excluding CRLF
+  Int ->
   -- | server
   String ->
   -- | channels to join
@@ -113,7 +116,7 @@ launchIRC ::
   Int ->
   Bot IO () ->
   IO ()
-launchIRC serv channels nick pwd useSasl tick bot = do
+launchIRC lineLimit serv channels nick pwd useSasl tick bot = do
   eventQueue <- atomically $ newTBMQueue 1_000_000
   started <- newEmptyMVar
   let cfg =
@@ -139,13 +142,49 @@ launchIRC serv channels nick pwd useSasl tick bot = do
   runConduit $
     sourceTBMQueue eventQueue
       .| bot
-      .| C.map respRaw
+      .| C.concatMap (respChunks lineLimit)
       .| C.mapM_ (\r -> sendRaw irc r *> threadDelay 500_000)
       .| C.sinkNull
 
 -- | Need this until https://github.com/dom96/SimpleIRC/pull/29 is merged
 respRaw :: Resp -> BS.ByteString
-respRaw R{..} = T.encodeUtf8 . T.pack $ case rType of
-  RTMessage -> [P.s|PRIVMSG %s : %s|] rRoom (T.unpack rBody)
-  RTAction -> [P.s|PRIVMSG %s :\SOHACTION %s\SOH|] rRoom (T.unpack rBody)
-  RTNotice -> [P.s|NOTICE  %s :%s|] rRoom (T.unpack rBody)
+respRaw response =
+  let (prefix, suffix) = responseFrame response
+   in prefix <> T.encodeUtf8 (rBody response) <> suffix
+
+-- | IRC lines are limited to 512 bytes, including CRLF.
+maxIrcLineBytes :: Int
+maxIrcLineBytes = 512 - 2
+
+respChunks :: Int -> Resp -> [BS.ByteString]
+respChunks lineLimit response
+  | budget < 4 = []
+  | otherwise = do
+      line <- filter (not . T.null) (T.split (\c -> c == '\r' || c == '\n') (rBody response))
+      body <- splitBody budget (T.encodeUtf8 line)
+      pure (prefix <> body <> suffix)
+  where
+    (prefix, suffix) = responseFrame response
+    budget = min lineLimit maxIrcLineBytes - BS.length prefix - BS.length suffix
+
+responseFrame :: Resp -> (BS.ByteString, BS.ByteString)
+responseFrame R{..} = case rType of
+  RTMessage -> ("PRIVMSG " <> target <> " ", "")
+  RTAction -> ("PRIVMSG " <> target <> "\SOHACTION ", "\SOH")
+  RTNotice -> ("NOTICE  " <> target, "")
+  where
+    target = T.encodeUtf8 (T.pack rRoom) <> " :"
+
+splitBody :: Int -> BS.ByteString -> [BS.ByteString]
+splitBody budget body
+  | BS.length body <= budget = [body]
+  | otherwise = chunk : splitBody budget rest
+  where
+    (chunk, rest) = BS.splitAt boundary body
+    limit = utf8Boundary budget
+    utf8Boundary n
+      | BS.index body n .&. 0xc0 == 0x80 = utf8Boundary (n - 1)
+      | otherwise = n
+    boundary = case BS.elemIndexEnd 32 (BS.take limit body) of
+      Just space | space > 0 -> space + 1
+      _ -> limit

@@ -4,6 +4,7 @@
 {-# LANGUAGE RecordWildCards #-}
 
 import Control.Applicative
+import Control.Monad (unless)
 import Data.IORef
 import qualified Data.Text as T
 import qualified Dhall as D
@@ -11,9 +12,11 @@ import qualified Dhall.Pretty as D
 import GHC.Generics
 import Main.Master
 import Network.HTTP.Client.TLS
+import Numeric.Natural (Natural)
 import qualified Options.Applicative as O
 import qualified Prettyprinter.Render.Text as PP
 import Santabot.Run.IRC
+import System.Exit (die)
 import qualified Text.Casing as Case
 
 data Conf = Conf
@@ -26,6 +29,7 @@ data Conf = Conf
   , cChannels :: [String]
   , cBotConf :: BotConf
   , cServer :: String
+  , cLineBytes :: Natural
   }
   deriving (Generic)
 
@@ -61,11 +65,14 @@ main = do
             <> O.header "santabot-irc -- santabot irc client"
         )
   c@Conf{..} <- D.inputFile D.auto confPath
+  unless (cLineBytes >= 64 && cLineBytes <= fromIntegral maxIrcLineBytes) $
+    die ("lineBytes must be between 64 and " ++ show maxIrcLineBytes)
   PP.putDoc $ D.prettyExpr (D.embed D.inject c)
   putStrLn ""
   mgr <- newTlsManager
   intcodeMap <- newIORef mempty
   launchIRC
+    (fromIntegral cLineBytes)
     cServer
     cChannels
     cNick

@@ -14,11 +14,13 @@ module Main (main) where
 import qualified Advent
 import Control.Monad
 import Control.Monad.Reader
+import qualified Data.ByteString as BS
 import Data.List (sort)
 import Data.Maybe (isJust)
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
+import qualified Data.Text.Encoding as T
 import Data.Time
 import qualified Dhall as D
 import GHC.Generics (Generic)
@@ -26,8 +28,9 @@ import Main.Commands (ChallengeEvent (..), challengeCountdown, eventCountdown)
 import Numeric.Natural (Natural)
 import qualified Numeric.Interval as I
 import Numeric.Interval ((...))
-import Santabot.Bot (Alert (..))
+import Santabot.Bot (Alert (..), Resp (..), RespType (..))
 import Santabot.Days (daysForYear, mkDayForYear)
+import Santabot.Run.IRC (respChunks, respRaw)
 import System.Exit (exitFailure)
 
 main :: IO ()
@@ -41,6 +44,7 @@ main = do
       , testCountdownConditions
       , testEitherOr
       , testEventCountdownWiring
+      , testIrcResponseSplitting
       ]
   if null failures
     then putStrLn "All tests passed."
@@ -51,6 +55,46 @@ main = do
 
 expect :: String -> Bool -> IO [String]
 expect msg ok = pure [msg | not ok]
+
+testIrcResponseSplitting :: IO [String]
+testIrcResponseSplitting =
+  fmap concat . sequence $
+    [ expect "short IRC responses keep their existing wire format" $
+        concatMap (\kind -> chunks (R "#test" kind "hello")) kinds
+          == ["PRIVMSG #test : hello", "PRIVMSG #test :\SOHACTION hello\SOH", "NOTICE  #test :hello"]
+    , expect "a long leaderboard action splits without dropping any participant" $
+        length actions > 1 && BS.concat (map actionBody actions) == T.encodeUtf8 board
+    , expect "every leaderboard chunk is a complete IRC action with room for relay overhead" $
+        all (\line -> BS.isPrefixOf actionPrefix line && BS.isSuffixOf "\SOH" line && BS.length line <= 382) actions
+    , expect "hard splits keep UTF-8 intact inside a long word" $
+        length unicodeChunks > 1
+          && fmap T.concat (traverse (T.decodeUtf8' . BS.drop (BS.length noticePrefix)) unicodeChunks)
+               == Right unicodeWord
+          && all ((<= 382) . BS.length) unicodeChunks
+    , expect "IRC splits prefer spaces between words" $
+        chunks (R "#test" RTMessage (longWord <> " overrun"))
+          == map (respRaw . R "#test" RTMessage) [longWord <> " ", "overrun"]
+    , expect "embedded CR and LF become separate IRC messages" $
+        chunks (R "#test" RTMessage "one\r\ntwo\rthree\n")
+          == map (respRaw . R "#test" RTMessage) ["one", "two", "three"]
+    , expect "a custom IRC byte limit applies to the complete outgoing frame" $
+        let smaller = respChunks 96 boardResponse
+         in length smaller > length actions
+              && all ((<= 96) . BS.length) smaller
+              && BS.concat (map actionBody smaller) == T.encodeUtf8 board
+    ]
+  where
+    kinds = [RTMessage, RTAction, RTNotice]
+    board = T.intercalate ", " ["{" <> T.pack (show place) <> "} Example Participant àá 00:09:59" | place <- [1 .. 15 :: Int]]
+    chunks = respChunks 382
+    boardResponse = R "#adventofcode" RTAction board
+    actions = chunks boardResponse
+    actionPrefix = "PRIVMSG #adventofcode :\SOHACTION "
+    actionBody line = BS.drop (BS.length actionPrefix) (BS.init line)
+    unicodeWord = T.replicate 200 "🎄"
+    longWord = T.replicate 360 "x"
+    noticePrefix = respRaw (R "#test" RTNotice "")
+    unicodeChunks = chunks (R "#test" RTNotice unicodeWord)
 
 -- * Santabot.Days boundary checks
 

@@ -172,6 +172,7 @@ in  { types
           let sl = Natural/show leaderboard
 
           in  "https://adventofcode.com/${sy}/leaderboard/private/view/${sl}"
+    , defaultIrcLineBytes = 382
     , defaultPhrasebook =
       [ "Ho ho ho!"
       , "Deck the channels!"

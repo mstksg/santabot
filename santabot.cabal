@@ -111,6 +111,7 @@ test-suite santabot-test
   build-depends:
       advent-of-code-api  >=0.2.10
     , base                >=4.7   && <5
+    , bytestring
     , containers
     , dhall
     , intervals
