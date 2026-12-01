@@ -1,5 +1,7 @@
 let types = ./types.dhall
 
+let IrcConfig = ./irc-config.dhall
+
 let CommandBot = types.CommandBot
 
 let ChallengeEvent = types.ChallengeEvent
@@ -60,6 +62,7 @@ let exactDays =
         in  if Natural/isZero qr.r then Some qr.q else None Natural
 
 in  { types
+    , IrcConfig
     , util = { exactDays, powerOfTwo }
     , allChallengeEvents =
       [ ChallengeEvent.Hour
@@ -172,6 +175,7 @@ in  { types
           let sl = Natural/show leaderboard
 
           in  "https://adventofcode.com/${sy}/leaderboard/private/view/${sl}"
+    , defaultIrcLineBytes = IrcConfig.default.lineBytes
     , defaultPhrasebook =
       [ "Ho ho ho!"
       , "Deck the channels!"
